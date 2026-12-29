@@ -1,0 +1,299 @@
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  FARMER
+  CENTRE_OPERATOR
+  DISTRICT_ADMIN
+  SUPER_ADMIN
+}
+
+enum TokenStatus {
+  BOOKED
+  CONFIRMED
+  ARRIVED
+  VERIFIED
+  WAITING
+  CALLED
+  QUALITY_CHECK
+  WEIGHMENT
+  PROCUREMENT
+  COMPLETED
+  PAYMENT_PROCESSING
+  PAID
+  NO_SHOW
+  CANCELLED
+  RESCHEDULED
+  QUALITY_HOLD
+  REJECTED
+  PAYMENT_FAILED
+}
+
+enum StageName {
+  ARRIVAL
+  AUTHENTICATION
+  QUALITY
+  WEIGHMENT
+  DOCUMENTATION
+  LOADING
+}
+
+enum QualityStatus {
+  PENDING
+  PASSED
+  HOLD
+  REJECTED
+  RECHECK
+}
+
+enum PaymentStatus {
+  PAYMENT_PENDING
+  PAYMENT_SUBMITTED
+  PROCESSING
+  SUCCESS
+  FAILED
+}
+
+enum CentreStatus {
+  NORMAL
+  MODERATE
+  HIGH_LOAD
+  CRITICAL
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         Role
+  phone        String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  farmer  Farmer?
+  operatorProcurementCentre ProcurementCentre? @relation("OperatorCentre")
+  auditLogs AuditLog[]
+}
+
+model Farmer {
+  id                String   @id @default(uuid())
+  userId            String   @unique
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  farmerRefId       String   @unique // Mock Aadhaar replacement e.g. FAR-8921-9923
+  village           String
+  district          String
+  state             String
+  bankRefId         String   // Mock Bank Account replacement e.g. BANK-REF-40912
+  preferredCentreId String?
+  createdAt         DateTime @default(now())
+
+  landHoldings LandHolding[]
+  bookings     Booking[]
+  procurements Procurement[]
+}
+
+model LandHolding {
+  id               String   @id @default(uuid())
+  farmerId         String
+  farmer           Farmer   @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+  surveyNumber     String
+  landAreaAcres    Float
+  crop             String
+  season           String
+  expectedQuantity Float    // in quintals
+}
+
+model ProcurementCentre {
+  id                String       @id @default(uuid())
+  code              String       @unique // e.g. KMB-01
+  name              String
+  district          String
+  state             String
+  latitude          Float
+  longitude         Float
+  operatorUserId    String?      @unique
+  operatorUser      User?        @relation("OperatorCentre", fields: [operatorUserId], references: [id])
+  status            CentreStatus @default(NORMAL)
+  totalCapacityQtl  Float        @default(500.0) // Daily quintal capacity
+  workingHours      String       @default("08:00 - 18:00")
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  resources       CentreResource[]
+  slots           Slot[]
+  bookings        Booking[]
+  queueEntries    QueueEntry[]
+  procurements    Procurement[]
+  events          CentreEvent[]
+}
+
+model CentreResource {
+  id         String   @id @default(uuid())
+  centreId   String
+  centre     ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  stage      StageName
+  totalCount Int      @default(2) // Total counters/inspectors
+  activeCount Int     @default(2) // Currently operational counters
+  avgProcessingTimeMinutes Float @default(10.0)
+  isOnline   Boolean  @default(true)
+}
+
+model Slot {
+  id           String   @id @default(uuid())
+  centreId     String
+  centre       ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  date         String   // YYYY-MM-DD
+  startTime    String   // e.g. 10:00
+  endTime      String   // e.g. 11:00
+  maxCapacityQtl Float  @default(100.0)
+  bookedCapacityQtl Float @default(0.0)
+  maxFarmers   Int      @default(10)
+  bookedFarmers Int     @default(0)
+
+  bookings Booking[]
+}
+
+model Booking {
+  id               String      @id @default(uuid())
+  tokenNumber      String      @unique // e.g. A124
+  farmerId         String
+  farmer           Farmer      @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+  centreId         String
+  centre           ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  slotId           String
+  slot             Slot        @relation(fields: [slotId], references: [id])
+  crop             String
+  expectedQuantity Float       // in quintals
+  workloadUnits    Float       @default(1.0)
+  status           TokenStatus @default(BOOKED)
+  qrCode           String      // Base64 or text token data
+  travelMode       String      @default("bike") // walking, bike, car, tractor
+  estimatedTravelTimeMinutes Int @default(25)
+  recommendedDepartureTime String? // e.g. 10:12 AM
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  queueEntry   QueueEntry?
+  qualityCheck QualityCheck?
+  weighment    Weighment?
+  procurement  Procurement?
+  payment      Payment?
+}
+
+model QueueEntry {
+  id             String      @id @default(uuid())
+  bookingId      String      @unique
+  booking        Booking     @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  centreId       String
+  centre         ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  currentStage   StageName   @default(ARRIVAL)
+  queuePosition  Int         @default(1)
+  estimatedWaitMinutes Int   @default(30)
+  arrivalTime    DateTime?
+  calledTime     DateTime?
+  completedTime  DateTime?
+  status         TokenStatus @default(WAITING)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+}
+
+model QualityCheck {
+  id             String        @id @default(uuid())
+  bookingId      String        @unique
+  booking        Booking       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  moisture       Float
+  foreignMatter  Float
+  damagedGrains  Float
+  status         QualityStatus @default(PENDING)
+  remarks        String?
+  inspectorName  String
+  checkedAt      DateTime      @default(now())
+}
+
+model Weighment {
+  id               String   @id @default(uuid())
+  bookingId        String   @unique
+  booking          Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  grossWeightQtl   Float
+  tareWeightQtl    Float
+  netWeightQtl     Float
+  acceptedQuantityFloat Float
+  scaleDeviceId    String   @default("SCALE-WEIGH-01")
+  weighedAt        DateTime @default(now())
+}
+
+model Procurement {
+  id               String   @id @default(uuid())
+  receiptNumber    String   @unique // e.g. RCP-2026-9812
+  farmerId         String
+  farmer           Farmer   @relation(fields: [farmerId], references: [id])
+  bookingId        String   @unique
+  booking          Booking  @relation(fields: [bookingId], references: [id])
+  centreId         String
+  centre           ProcurementCentre @relation(fields: [centreId], references: [id])
+  crop             String
+  quantityQtl      Float
+  ratePerQtl       Float
+  grossPayableAmount Float
+  procuredAt       DateTime @default(now())
+}
+
+model Payment {
+  id               String        @id @default(uuid())
+  bookingId        String        @unique
+  booking          Booking       @relation(fields: [bookingId], references: [id])
+  farmerId         String
+  paymentRef       String        @unique // e.g. DBT-PAY-88192
+  amount           Float
+  status           PaymentStatus @default(PAYMENT_PENDING)
+  failureReason    String?
+  initiatedAt      DateTime      @default(now())
+  completedAt      DateTime?
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  title     String
+  message   String
+  type      String   // INFO, WARNING, SUCCESS, EMERGENCY
+  channel   String   // SMS, IN_APP, IVR
+  sentAt    DateTime @default(now())
+  isRead    Boolean  @default(false)
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  role      String
+  action    String
+  entity    String
+  entityId  String
+  oldValue  String?
+  newValue  String?
+  timestamp DateTime @default(now())
+}
+
+model WorkloadRule {
+  id            String @id @default(uuid())
+  minQuantity   Float
+  maxQuantity   Float
+  workloadUnits Float
+}
+
+model CentreEvent {
+  id          String   @id @default(uuid())
+  centreId    String
+  centre      ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  eventType   String   // RESIDUAL_QUEUE, HARDWARE_FAILURE, HARDWARE_RECOVERY, STAFF_CHANGE, RESCUE_MODE
+  description String
+  timestamp   DateTime @default(now())
+}
